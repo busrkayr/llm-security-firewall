@@ -1,0 +1,97 @@
+version: "3.9"
+
+services:
+  # Ana Firewall API 
+  firewall:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: llm-firewall
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://firewall:secret@postgres:5432/firewall_db
+      LOG_FORMAT: json
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./models:/app/models:ro
+      - ./logs:/app/logs
+    networks:
+      - firewall-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # PostgreSQL 
+  postgres:
+    image: postgres:16-alpine
+    container_name: firewall-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: firewall
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: firewall_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - firewall-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U firewall -d firewall_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  #  Redis (rate limit state) 
+  redis:
+    image: redis:7-alpine
+    container_name: firewall-redis
+    restart: unless-stopped
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - firewall-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Streamlit Dashboard 
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dashboard
+    container_name: firewall-dashboard
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    environment:
+      FIREWALL_API_URL: http://firewall:8000
+    env_file:
+      - .env
+    depends_on:
+      - firewall
+    networks:
+      - firewall-net
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  firewall-net:
+    driver: bridge
